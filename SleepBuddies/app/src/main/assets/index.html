@@ -43,6 +43,12 @@
   .starpick span.on{background:var(--accent)}
   .center{text-align:center}
   .moon{font-size:64px;margin-top:40px}
+  .stages{display:flex;height:22px;border-radius:11px;overflow:hidden;margin-top:14px;background:var(--card2)}
+  .stages div{height:100%}
+  .legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:10px;font-size:12px;color:var(--muted)}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+  .score{display:inline-block;background:var(--card2);border-radius:12px;padding:2px 9px;font-size:12px;color:var(--green);margin-left:6px;font-weight:700}
+  .deepbars .bar{background:#8f7dff}
   .tip{background:#3a3480;border-radius:14px;padding:12px;font-size:13px;color:var(--muted);margin-top:10px}
 </style>
 </head>
@@ -62,7 +68,8 @@ const LS = {
   set(k, v){ try{ localStorage.setItem(k, v) }catch(e){} },
   del(k){ try{ localStorage.removeItem(k) }catch(e){} }
 };
-let state = { tab:'home', friends:[], mine:[], quality:4, me: null };
+let state = { tab:'home', friends:[], mine:[], quality:4, me: null, hcOk: false, hcMsg: '' };
+try{ state.hcOk = localStorage.getItem('hcok') === '1'; }catch(e){}
 const DEFAULT_SERVER = 'http://10.0.2.2:3000';
 function server(){ return (LS.get('server', DEFAULT_SERVER) || '').replace(/\/+$/,''); }
 function token(){ return LS.get('token', ''); }
@@ -78,7 +85,7 @@ async function api(path, opts = {}){
   return data;
 }
 
-function fmt(min){ return Math.floor(min/60) + 'h ' + String(min%60).padStart(2,'0') + 'm'; }
+function fmt(min){ return min < 60 ? min + 'm' : Math.floor(min/60) + 'h ' + String(min%60).padStart(2,'0') + 'm'; }
 function stars(n){ return '★'.repeat(n) + '☆'.repeat(5-n); }
 function today(){ const d = new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function dayName(s){ return ['Su','Mo','Tu','We','Th','Fr','Sa'][new Date(s+'T12:00:00').getDay()]; }
@@ -88,6 +95,30 @@ function mood(min){
   if(min >= 360) return ['Pretty good','🙂'];
   if(min >= 300) return ['A bit short','😪'];
   return ['Needs more sleep','😴'];
+}
+const STAGES = [['deep','Deep','#8f7dff'],['rem','REM','#5ec8ff'],['light','Light','#c9c2ff'],['awake','Awake','#ff9fc7']];
+function parseDur(s){
+  s = String(s||'').trim().toLowerCase();
+  if(!s) return null;
+  let m = s.match(/^(\d+)\s*:\s*(\d+)$/); if(m) return +m[1]*60 + +m[2];
+  m = s.match(/^(?:(\d+)\s*h[a-z]*)?\s*(?:(\d+)\s*m[a-z]*)?$/);
+  if(m && (m[1]||m[2])) return (+m[1]||0)*60 + (+m[2]||0);
+  m = s.match(/^(\d+)\s*h?$/); if(/^\d+$/.test(s)) return +s;
+  return NaN;
+}
+function stagesView(e){
+  const parts = STAGES.map(([k,l,c]) => ({l,c,v:e[k]})).filter(p => p.v);
+  if(!parts.length) return '';
+  const total = parts.reduce((a,p)=>a+p.v,0);
+  return `<div class="stages">${parts.map(p=>`<div style="width:${p.v/total*100}%;background:${p.c}"></div>`).join('')}</div>
+    <div class="legend">${parts.map(p=>`<span><i style="background:${p.c}"></i>${p.l} ${fmt(p.v)} (${Math.round(p.v/total*100)}%)</span>`).join('')}</div>`;
+}
+function deepBars(entries){
+  const list = [...entries].reverse().filter(e => e.deep);
+  if(list.length < 2) return '';
+  const max = Math.max(60, ...list.map(e => e.deep));
+  return `<div class="muted" style="margin-top:6px">Deep sleep per night</div><div class="bars deepbars">` + list.map(e =>
+    `<div class="bar" style="height:${Math.round(e.deep/max*100)}%"><span>${dayName(e.date)}</span></div>`).join('') + '</div>';
 }
 function bars(entries){
   const list = [...entries].reverse();
@@ -107,6 +138,62 @@ async function refresh(){
     state.mine = (await api('/me')).sleep;
     render(true);
   }catch(e){ const el = $('#status'); if(el) el.textContent = 'Can\'t reach server: ' + e.message; }
+}
+
+const hasHC = () => typeof HC !== 'undefined';
+let hcLast = 0;
+function hcMsg(t){ state.hcMsg = t; document.querySelectorAll('.hcmsg').forEach(e => e.textContent = t); }
+function hcConnect(){
+  if(!hasHC()) return;
+  const s = HC.status();
+  if(s === 'update'){ hcMsg('Update the Health Connect app in Google Play, then try again.'); return; }
+  if(s !== 'ready'){ hcMsg('Health Connect is not available on this phone.'); return; }
+  HC.request();
+}
+window.onHcPermission = r => {
+  if(r.granted){ state.hcOk = true; LS.set('hcok','1'); render(); hcSync(true); }
+  else hcMsg('Permission was not granted. Tap Connect to try again.');
+};
+function hcSync(manual){
+  if(!hasHC() || !token()) return;
+  if(HC.status() !== 'ready'){ if(manual) hcConnect(); return; }
+  hcLast = Date.now();
+  if(manual) hcMsg('Reading sleep from Samsung Health…');
+  HC.read();
+}
+function hcAuto(){ if(hasHC() && token() && Date.now() - hcLast > 60000) hcSync(false); }
+function qualityFor(min){ return min >= 480 ? 5 : min >= 420 ? 4 : min >= 360 ? 3 : min >= 300 ? 2 : 1; }
+function spanMin(b,w){ const [bh,bm]=b.split(':').map(Number),[wh,wm]=w.split(':').map(Number); let m=(wh*60+wm)-(bh*60+bm); if(m<=0) m+=1440; return m; }
+window.onHc = async res => {
+  if(res.error === 'permission'){ state.hcOk = false; LS.del('hcok'); render(); hcMsg('Tap Connect Samsung Health to allow sleep access.'); return; }
+  if(res.error){ hcMsg(res.error === 'unavailable' ? 'Health Connect is not available on this phone.' : 'Could not read Samsung data: ' + (res.message || res.error)); return; }
+  state.hcOk = true; LS.set('hcok','1');
+  const list = res.entries || [];
+  if(!list.length){ hcMsg('No sleep found yet. Open Samsung Health so your watch data syncs, then tap Sync now.'); return; }
+  try{
+    state.mine = (await api('/me')).sleep;
+    let n = 0;
+    for(const e of list){
+      const old = state.mine.find(x => x.date === e.date) || {};
+      const asleep = spanMin(e.bedtime, e.wake) - (e.awake || 0);
+      await api('/sleep', { method:'POST', body: JSON.stringify({
+        date:e.date, bedtime:e.bedtime, wake:e.wake,
+        deep:e.deep, rem:e.rem, light:e.light, awake:e.awake,
+        quality: old.quality || qualityFor(asleep), note: old.note || '', score: old.score ?? null }) });
+      n++;
+    }
+    state.hcMsg = 'Synced ' + n + ' night' + (n > 1 ? 's' : '') + ' from Samsung Health ✓';
+    await refresh();
+    hcMsg(state.hcMsg);
+  }catch(err){ hcMsg('Could not share: ' + err.message); }
+};
+function hcCard(){
+  if(!hasHC()) return '';
+  return `<div class="card"><b>📲 Samsung Health auto-sync</b>
+    <div class="muted" style="margin-top:4px">Reads last night from your Galaxy Watch (via Health Connect) and shares it with friends every time you open the app.</div>
+    ${state.hcOk ? '' : `<button onclick="hcConnect()">Connect Samsung Health</button>`}
+    <button class="ghost" onclick="hcSync(true)">↻ Sync now</button>
+    <div class="muted hcmsg" style="margin-top:10px">${esc(state.hcMsg || '')}</div></div>`;
 }
 
 function renderLogin(){
@@ -132,7 +219,7 @@ async function doLogin(){
   try{
     const r = await api('/login', { method:'POST', body: JSON.stringify({ username:u, password:p }) });
     LS.set('token', r.token); LS.set('profile', JSON.stringify(r));
-    state.me = r; state.tab = 'home'; render(); refresh();
+    state.me = r; state.tab = 'home'; render(); refresh(); hcAuto();
   }catch(e){ $('#err').textContent = e.message === 'Failed to fetch' ? 'Can\'t reach the server. Check the address and your internet.' : e.message; }
 }
 
@@ -147,12 +234,16 @@ function renderHome(){
       <div style="flex:1"><b>${esc(f.display)}</b> <span class="muted">· ${last.date === today() ? 'today' : last.date}</span>
         <div class="big">${fmt(last.minutes)}</div>
         <div class="muted">${last.bedtime} → ${last.wake} · ${m}</div>
-        <div class="stars" style="color:var(--accent)">${stars(last.quality)}</div></div></div>
+        <div class="stars" style="color:var(--accent)">${stars(last.quality)}${last.score!=null?`<span class="score">Score ${last.score}</span>`:''}</div></div></div>
+      ${stagesView(last)}
       ${last.note ? `<div class="tip">💬 ${esc(last.note)}</div>` : ''}
+      <div class="muted" style="margin-top:14px">Total sleep per night</div>
       ${bars(f.sleep)}
+      ${deepBars(f.sleep)}
       <div class="muted">7-day average: ${fmt(avg)}</div></div>`;
   }).join('');
   return `<h1>Friends' sleep</h1><div class="sub" id="status">Pull the latest with the button below</div>
+    ${hasHC() && !state.hcOk ? hcCard() : ''}
     ${cards || '<div class="card center">No friends yet.</div>'}
     <button class="ghost" onclick="refresh()">↻ Refresh</button>`;
 }
@@ -160,36 +251,54 @@ function renderHome(){
 function renderAdd(){
   const mine = state.mine[0];
   const q = [1,2,3,4,5].map(i => `<span class="${i<=state.quality?'on':''}" onclick="state.quality=${i};setQ()">★</span>`).join('');
-  return `<h1>My sleep</h1><div class="sub">Copy the numbers from Samsung Health → Sleep (see the 📲 tab)</div>
-    <div class="card">
+  return `<h1>My sleep</h1><div class="sub">Automatic with Samsung Health, or type it in yourself</div>
+    ${hcCard()}
+    <div class="card"><b>✍️ Enter manually</b>
       <label>Night of (the date you woke up)</label><input type="date" id="d" value="${today()}">
       <div class="row"><div><label>Bedtime</label><input type="time" id="b" value="23:00"></div>
       <div><label>Wake up</label><input type="time" id="w" value="07:00"></div></div>
+      <label>Sleep stages from Samsung Health (optional, e.g. 1h 20m)</label>
+      <div class="row"><div><input id="sd" placeholder="Deep"></div><div><input id="sr" placeholder="REM"></div></div>
+      <div class="row" style="margin-top:8px"><div><input id="sl" placeholder="Light"></div><div><input id="sa" placeholder="Awake"></div></div>
+      <label>Sleep score (optional, 0–100)</label><input id="sc" type="number" min="0" max="100" inputmode="numeric" placeholder="e.g. 82">
       <label>How did you sleep?</label><div class="starpick" id="q">${q}</div>
       <label>Note (optional)</label><input id="n" maxlength="120" placeholder="e.g. woke up twice 🙈">
       <button onclick="saveSleep()">Share my sleep 💤</button>
       <div class="err" id="err"></div>
     </div>
-    ${mine ? `<h2>Your last nights</h2><div class="card"><div class="big">${fmt(mine.minutes)}</div><div class="muted">${mine.date} · ${mine.bedtime} → ${mine.wake}</div>${bars(state.mine.slice(0,7))}</div>` : ''}`;
+    ${mine ? `<h2>Your last nights</h2><div class="card"><div class="big">${fmt(mine.minutes)}${mine.score!=null?`<span class="score">Score ${mine.score}</span>`:''}</div><div class="muted">${mine.date} · ${mine.bedtime} → ${mine.wake}</div>${stagesView(mine)}${bars(state.mine.slice(0,7))}${deepBars(state.mine.slice(0,7))}</div>` : ''}`;
 }
 function setQ(){ document.querySelectorAll('#q span').forEach((s,i)=>s.classList.toggle('on', i < state.quality)); }
 
 async function saveSleep(){
   try{
-    await api('/sleep', { method:'POST', body: JSON.stringify({ date:$('#d').value, bedtime:$('#b').value, wake:$('#w').value, quality:state.quality, note:$('#n').value }) });
+    const st = {};
+    for(const [id,k] of [['sd','deep'],['sr','rem'],['sl','light'],['sa','awake']]){
+      const v = parseDur($('#'+id).value);
+      if(Number.isNaN(v)) throw new Error('Could not read the ' + k + ' time. Use e.g. 1h 20m or 80');
+      st[k] = v;
+    }
+    const sc = $('#sc').value.trim();
+    await api('/sleep', { method:'POST', body: JSON.stringify({ date:$('#d').value, bedtime:$('#b').value, wake:$('#w').value, quality:state.quality, note:$('#n').value, score: sc === '' ? null : sc, ...st }) });
     $('#err').style.color = 'var(--green)'; $('#err').textContent = 'Shared! Your friends can see it now 🎉';
     state.mine = (await api('/me')).sleep; setTimeout(()=>go('home'), 900);
   }catch(e){ $('#err').style.color=''; $('#err').textContent = e.message; }
 }
 
 function renderHelp(){
-  return `<h1>Share from Samsung Health</h1><div class="sub">Takes about 20 seconds each morning</div>
-    <div class="card"><ol>
+  return `<h1>Share from Samsung Health</h1><div class="sub">Automatic, or by hand in about 20 seconds</div>
+    <div class="card"><b>Automatic (recommended)</b><ol>
+      <li>Wear your Galaxy Watch to sleep. In the morning open <b>Samsung Health</b> once so the watch data syncs to your phone.</li>
+      <li>In Android <b>Settings → Health Connect → App permissions</b>, make sure <b>Samsung Health</b> is allowed to share <b>Sleep</b> (menu names can differ a little by phone).</li>
+      <li>Open SleepBuddies → <b>🌙 My sleep</b> → tap <b>Connect Samsung Health</b> and allow Sleep. After that, your last nights sync every time you open the app.</li>
+    </ol></div>
+    <div class="card"><b>Manual (backup)</b><ol>
       <li>Open the <b>Samsung Health</b> app on your phone.</li>
       <li>Scroll to the <b>Sleep</b> card (or tap <b>Menu → Sleep</b>) and open it.</li>
       <li>Look at last night's record. Write down the <b>bedtime</b> and <b>wake-up time</b> it shows (and your sleep score if you like).</li>
       <li>Come back here and open the <b>🌙 My sleep</b> tab.</li>
-      <li>Type the same <b>bedtime</b> and <b>wake-up time</b>, pick the stars for how you felt, then tap <b>Share my sleep</b>.</li>
+      <li>In the same Samsung Health sleep screen, find the <b>sleep stages</b> (Awake, REM, Light, Deep) and the <b>sleep score</b>, and note how long you spent in each.</li>
+      <li>Type the same <b>bedtime</b> and <b>wake-up time</b>, fill in Deep / REM / Light / Awake (like <b>1h 20m</b>) and the score, pick the stars for how you felt, then tap <b>Share my sleep</b>. The stage boxes are optional.</li>
       <li>Your friends now see it on their <b>🏠 Friends</b> tab.</li>
     </ol>
     <div class="tip">Tip: use the date you woke up. Entering the same date again replaces the old entry, so you can fix mistakes.</div>
@@ -216,6 +325,8 @@ function render(soft){
 
 render();
 if(token()) refresh();
+setTimeout(hcAuto, 600);
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') hcAuto(); });
 </script>
 </body>
 </html>
