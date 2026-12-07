@@ -1,6 +1,10 @@
 package com.sleepbuddies.app
 
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -13,7 +17,13 @@ import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +35,7 @@ import java.time.format.DateTimeFormatter
 class MainActivity : ComponentActivity() {
 
     private lateinit var web: WebView
+    @Volatile private var pendingShare: String? = null
     private val readSleepPermission: String =
         HealthPermission.getReadPermission(SleepSessionRecord::class)
 
@@ -67,6 +78,64 @@ class MainActivity : ComponentActivity() {
         } else {
             web.loadUrl("file:///android_asset/index.html")
         }
+
+        addOnNewIntentListener { handleShareIntent(it) }
+        if (savedInstanceState == null) handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(i: Intent?) {
+        if (i == null || i.action != Intent.ACTION_SEND) return
+        val type = i.type ?: return
+        if (type.startsWith("text/")) {
+            val txt = i.getStringExtra(Intent.EXTRA_TEXT)
+            if (!txt.isNullOrBlank()) {
+                pendingShare = txt
+                notifyShare()
+            }
+        } else if (type.startsWith("image/")) {
+            val uri = IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java)
+            if (uri != null) runOcr(uri)
+        }
+    }
+
+    private fun notifyShare() {
+        runOnUiThread {
+            web.evaluateJavascript("if (window.checkShare) { window.checkShare(); }", null)
+        }
+    }
+
+    private fun runOcr(uri: Uri) {
+        lifecycleScope.launch {
+            val bmp = withContext(Dispatchers.IO) { loadBitmap(uri) }
+            if (bmp == null) {
+                pendingShare = "NOTEXT"
+                notifyShare()
+                return@launch
+            }
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            recognizer.process(InputImage.fromBitmap(bmp, 0))
+                .addOnSuccessListener { result ->
+                    pendingShare = if (result.text.isBlank()) "NOTEXT" else result.text
+                    notifyShare()
+                }
+                .addOnFailureListener {
+                    pendingShare = "NOTEXT"
+                    notifyShare()
+                }
+        }
+    }
+
+    private fun loadBitmap(uri: Uri): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            var sample = 1
+            while (bounds.outWidth / sample > 2200) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -89,6 +158,13 @@ class MainActivity : ComponentActivity() {
                 HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> "update"
                 else -> "unavailable"
             }
+        }
+
+        @JavascriptInterface
+        fun takeShareText(): String {
+            val t = pendingShare ?: ""
+            pendingShare = null
+            return t
         }
 
         @JavascriptInterface

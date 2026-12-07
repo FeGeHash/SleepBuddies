@@ -196,6 +196,58 @@ function hcCard(){
     <div class="muted hcmsg" style="margin-top:10px">${esc(state.hcMsg || '')}</div></div>`;
 }
 
+/* ---------- Read sleep from text shared out of Samsung Health ---------- */
+const DUR = '(?:(\\d+)\\s*h(?:rs?|ours?)?\\.?\\s*(?:(\\d+)\\s*m(?:ins?|inutes?)?\\b)?|(\\d+)\\s*m(?:ins?|inutes?)?\\b)';
+function durMin(m){ return m[1] !== undefined ? (+m[1])*60 + (+m[2]||0) : +m[3]; }
+function stageMin(flat, names){
+  const re = new RegExp('\\b(?:' + names + ')\\b[^0-9]{0,20}(?:\\d+\\s*%\\s*)?' + DUR, 'i');
+  const m = flat.match(re);
+  if(!m) return null;
+  const v = durMin(m.slice(0));  // groups 1..3 are the duration (names group is non-capturing)
+  return Number.isFinite(v) ? v : null;
+}
+function to24(h, mi, ap){
+  h = +h;
+  if(ap){ ap = ap.toLowerCase().replace(/\./g,''); if(ap === 'pm' && h < 12) h += 12; if(ap === 'am' && h === 12) h = 0; }
+  if(h > 23 || +mi > 59) return null;
+  return String(h).padStart(2,'0') + ':' + mi;
+}
+function parseSleepText(text){
+  const flat = String(text).replace(/\s+/g, ' ');
+  const out = { bed:null, wake:null, deep:null, rem:null, light:null, awake:null, score:null };
+  const AP = '([ap]\\.?m\\.?)?';
+  const range = flat.match(new RegExp('(\\d{1,2}):(\\d{2})\\s*' + AP + '\\s*(?:-|–|—|to|~)\\s*(\\d{1,2}):(\\d{2})\\s*' + AP, 'i'));
+  if(range){
+    out.bed = to24(range[1], range[2], range[3] || range[6]);
+    out.wake = to24(range[4], range[5], range[6]);
+  } else {
+    const all = [...flat.matchAll(new RegExp('(\\d{1,2}):(\\d{2})\\s*' + AP, 'gi'))];
+    if(all.length >= 2){ out.bed = to24(all[0][1], all[0][2], all[0][3]); out.wake = to24(all[1][1], all[1][2], all[1][3]); }
+  }
+  out.deep = stageMin(flat, 'deep');
+  out.rem = stageMin(flat, 'rem');
+  out.light = stageMin(flat, 'light');
+  out.awake = stageMin(flat, 'awake');
+  let s = flat.match(/score\D{0,12}(\d{1,3})\b/i) || flat.match(/\b(\d{1,3})\s*(?:points|pts)\b/i);
+  if(s && +s[1] <= 100) out.score = +s[1];
+  out.found = Object.keys(out).filter(k => out[k] !== null).length;
+  return out;
+}
+function hm(min){ return min == null ? '' : (min >= 60 ? Math.floor(min/60) + 'h ' + (min%60) + 'm' : min + 'm'); }
+function applyShare(){
+  const txt = state.shareText; if(!txt) return;
+  state.shareText = null;
+  state.prefill = parseSleepText(txt);
+  state.tab = 'add'; render();
+}
+window.checkShare = () => {
+  if(!hasHC() || !HC.takeShareText) return;
+  const txt = HC.takeShareText(); if(!txt) return;
+  state.shareText = txt;
+  if(!token()){ renderLogin(); const e = $('#err'); if(e) e.textContent = 'Log in and your shared sleep will load'; return; }
+  applyShare();
+};
+
 function renderLogin(){
   $('#nav').classList.add('hide');
   $('#app').innerHTML = `
@@ -219,7 +271,7 @@ async function doLogin(){
   try{
     const r = await api('/login', { method:'POST', body: JSON.stringify({ username:u, password:p }) });
     LS.set('token', r.token); LS.set('profile', JSON.stringify(r));
-    state.me = r; state.tab = 'home'; render(); refresh(); hcAuto();
+    state.me = r; state.tab = 'home'; render(); refresh(); hcAuto(); applyShare();
   }catch(e){ $('#err').textContent = e.message === 'Failed to fetch' ? 'Can\'t reach the server. Check the address and your internet.' : e.message; }
 }
 
@@ -250,17 +302,21 @@ function renderHome(){
 
 function renderAdd(){
   const mine = state.mine[0];
+  const pf = state.prefill || {};
+  const banner = !state.prefill ? '' : pf.found
+    ? `<div class="tip" style="margin:0 0 12px">📷 Read ${pf.found} value${pf.found>1?'s':''} from what you shared from Samsung Health. Check them, fix anything wrong, then tap Share.</div>`
+    : `<div class="tip" style="margin:0 0 12px">📷 Couldn't read numbers from that. Fill them in by hand below.</div>`;
   const q = [1,2,3,4,5].map(i => `<span class="${i<=state.quality?'on':''}" onclick="state.quality=${i};setQ()">★</span>`).join('');
   return `<h1>My sleep</h1><div class="sub">Automatic with Samsung Health, or type it in yourself</div>
     ${hcCard()}
-    <div class="card"><b>✍️ Enter manually</b>
+    <div class="card">${banner}<b>✍️ Your night</b>
       <label>Night of (the date you woke up)</label><input type="date" id="d" value="${today()}">
-      <div class="row"><div><label>Bedtime</label><input type="time" id="b" value="23:00"></div>
-      <div><label>Wake up</label><input type="time" id="w" value="07:00"></div></div>
+      <div class="row"><div><label>Bedtime</label><input type="time" id="b" value="${pf.bed || '23:00'}"></div>
+      <div><label>Wake up</label><input type="time" id="w" value="${pf.wake || '07:00'}"></div></div>
       <label>Sleep stages from Samsung Health (optional, e.g. 1h 20m)</label>
-      <div class="row"><div><input id="sd" placeholder="Deep"></div><div><input id="sr" placeholder="REM"></div></div>
-      <div class="row" style="margin-top:8px"><div><input id="sl" placeholder="Light"></div><div><input id="sa" placeholder="Awake"></div></div>
-      <label>Sleep score (optional, 0–100)</label><input id="sc" type="number" min="0" max="100" inputmode="numeric" placeholder="e.g. 82">
+      <div class="row"><div><input id="sd" placeholder="Deep" value="${hm(pf.deep)}"></div><div><input id="sr" placeholder="REM" value="${hm(pf.rem)}"></div></div>
+      <div class="row" style="margin-top:8px"><div><input id="sl" placeholder="Light" value="${hm(pf.light)}"></div><div><input id="sa" placeholder="Awake" value="${hm(pf.awake)}"></div></div>
+      <label>Sleep score (optional, 0–100)</label><input id="sc" type="number" min="0" max="100" inputmode="numeric" placeholder="e.g. 82" value="${pf.score ?? ''}">
       <label>How did you sleep?</label><div class="starpick" id="q">${q}</div>
       <label>Note (optional)</label><input id="n" maxlength="120" placeholder="e.g. woke up twice 🙈">
       <button onclick="saveSleep()">Share my sleep 💤</button>
@@ -281,7 +337,7 @@ async function saveSleep(){
     const sc = $('#sc').value.trim();
     await api('/sleep', { method:'POST', body: JSON.stringify({ date:$('#d').value, bedtime:$('#b').value, wake:$('#w').value, quality:state.quality, note:$('#n').value, score: sc === '' ? null : sc, ...st }) });
     $('#err').style.color = 'var(--green)'; $('#err').textContent = 'Shared! Your friends can see it now 🎉';
-    state.mine = (await api('/me')).sleep; setTimeout(()=>go('home'), 900);
+    state.prefill = null; state.mine = (await api('/me')).sleep; setTimeout(()=>go('home'), 900);
   }catch(e){ $('#err').style.color=''; $('#err').textContent = e.message; }
 }
 
@@ -292,6 +348,11 @@ function renderHelp(){
       <li>In Android <b>Settings → Health Connect → App permissions</b>, make sure <b>Samsung Health</b> is allowed to share <b>Sleep</b> (menu names can differ a little by phone).</li>
       <li>Open SleepBuddies → <b>🌙 My sleep</b> → tap <b>Connect Samsung Health</b> and allow Sleep. After that, your last nights sync every time you open the app.</li>
     </ol></div>
+    <div class="card"><b>Share button</b><ol>
+      <li>In <b>Samsung Health → Sleep</b>, tap the <b>Share</b> icon.</li>
+      <li>Choose <b>SleepBuddies</b> in the share menu.</li>
+      <li>The app reads the times, stages and score from it and fills in <b>🌙 My sleep</b>. Check the numbers and tap <b>Share my sleep</b>.</li>
+    </ol><div class="tip">Reading a screen is not perfect, so always glance at the numbers before sharing.</div></div>
     <div class="card"><b>Manual (backup)</b><ol>
       <li>Open the <b>Samsung Health</b> app on your phone.</li>
       <li>Scroll to the <b>Sleep</b> card (or tap <b>Menu → Sleep</b>) and open it.</li>
@@ -326,6 +387,7 @@ function render(soft){
 render();
 if(token()) refresh();
 setTimeout(hcAuto, 600);
+setTimeout(() => window.checkShare && window.checkShare(), 400);
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') hcAuto(); });
 </script>
 </body>
