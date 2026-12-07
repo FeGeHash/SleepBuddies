@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace 'com.sleepbuddies.app'
-    compileSdk 35
+    compileSdk 36
 
     defaultConfig {
         applicationId "com.sleepbuddies.app"
