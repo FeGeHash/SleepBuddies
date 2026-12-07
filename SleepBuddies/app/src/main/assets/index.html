@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SleepBuddies</title>
+<style>
+  :root{--bg:#1b1740;--card:#2a2560;--card2:#352f78;--text:#f4f1ff;--muted:#b6b0e6;--accent:#ffd36e;--pink:#ff9fc7;--green:#7ee0b0}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;font-family:system-ui,-apple-system,Roboto,sans-serif;background:linear-gradient(#1b1740,#120f30);color:var(--text);min-height:100vh;padding:env(safe-area-inset-top) 0 90px}
+  .wrap{max-width:520px;margin:0 auto;padding:16px}
+  h1{font-size:26px;margin:8px 0 2px}
+  h2{font-size:18px;margin:20px 0 10px}
+  .sub{color:var(--muted);font-size:14px;margin-bottom:14px}
+  .card{background:var(--card);border-radius:22px;padding:16px;margin-bottom:14px;box-shadow:0 6px 18px rgba(0,0,0,.25)}
+  .friend{display:flex;gap:14px;align-items:center}
+  .avatar{width:64px;height:64px;border-radius:50%;background:var(--card2);display:flex;align-items:center;justify-content:center;font-size:36px;flex:none;position:relative}
+  .avatar .z{position:absolute;top:-6px;right:-4px;font-size:18px}
+  .big{font-size:24px;font-weight:700;color:var(--accent)}
+  .muted{color:var(--muted);font-size:13px}
+  .stars{letter-spacing:2px}
+  .bars{display:flex;gap:6px;align-items:flex-end;height:56px;margin-top:12px}
+  .bar{flex:1;background:var(--card2);border-radius:6px 6px 0 0;position:relative;min-height:4px}
+  .bar.good{background:var(--green)} .bar.mid{background:var(--accent)} .bar.low{background:var(--pink)}
+  .bar span{position:absolute;bottom:-16px;left:0;right:0;text-align:center;font-size:10px;color:var(--muted)}
+  .bars{margin-bottom:20px}
+  label{display:block;font-size:13px;color:var(--muted);margin:12px 0 4px}
+  input,select,textarea{width:100%;padding:13px;border-radius:14px;border:2px solid transparent;background:var(--card2);color:var(--text);font-size:16px;outline:none}
+  input:focus,textarea:focus{border-color:var(--accent)}
+  .row{display:flex;gap:10px}.row>div{flex:1}
+  button{width:100%;padding:15px;border:0;border-radius:16px;background:var(--accent);color:#2b2300;font-size:16px;font-weight:700;margin-top:16px}
+  button.ghost{background:var(--card2);color:var(--text)}
+  .err{color:var(--pink);font-size:14px;margin-top:10px;min-height:18px}
+  nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#241f55;padding:8px 8px calc(8px + env(safe-area-inset-bottom));border-top:1px solid #3a3480}
+  nav a{flex:1;text-align:center;color:var(--muted);font-size:12px;padding:6px 0;border-radius:14px}
+  nav a b{display:block;font-size:22px;font-weight:400}
+  nav a.on{color:var(--accent);background:#2f2a6b}
+  ol{padding-left:20px;line-height:1.55} li{margin-bottom:8px}
+  .hide{display:none}
+  .stars button{width:auto}
+  .starpick{display:flex;gap:6px;justify-content:space-between}
+  .starpick span{flex:1;text-align:center;padding:10px 0;border-radius:12px;background:var(--card2);font-size:22px}
+  .starpick span.on{background:var(--accent)}
+  .center{text-align:center}
+  .moon{font-size:64px;margin-top:40px}
+  .tip{background:#3a3480;border-radius:14px;padding:12px;font-size:13px;color:var(--muted);margin-top:10px}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<nav id="nav" class="hide">
+  <a data-t="home" onclick="go('home')"><b>🏠</b>Friends</a>
+  <a data-t="add" onclick="go('add')"><b>🌙</b>My sleep</a>
+  <a data-t="help" onclick="go('help')"><b>📲</b>Samsung</a>
+  <a data-t="me" onclick="go('me')"><b>⚙️</b>Settings</a>
+</nav>
+
+<script>
+const $ = s => document.querySelector(s);
+const LS = {
+  get(k, d){ try{ return localStorage.getItem(k) ?? d }catch(e){ return d } },
+  set(k, v){ try{ localStorage.setItem(k, v) }catch(e){} },
+  del(k){ try{ localStorage.removeItem(k) }catch(e){} }
+};
+let state = { tab:'home', friends:[], mine:[], quality:4, me: null };
+const DEFAULT_SERVER = 'http://10.0.2.2:3000';
+function server(){ return (LS.get('server', DEFAULT_SERVER) || '').replace(/\/+$/,''); }
+function token(){ return LS.get('token', ''); }
+
+async function api(path, opts = {}){
+  const res = await fetch(server() + path, {
+    ...opts,
+    headers: { 'Content-Type':'application/json', 'Authorization':'Bearer ' + token() }
+  });
+  let data = {}; try{ data = await res.json() }catch(e){}
+  if(res.status === 401 && path !== '/login'){ logout(); throw new Error('Session expired'); }
+  if(!res.ok) throw new Error(data.error || ('Error ' + res.status));
+  return data;
+}
+
+function fmt(min){ return Math.floor(min/60) + 'h ' + String(min%60).padStart(2,'0') + 'm'; }
+function stars(n){ return '★'.repeat(n) + '☆'.repeat(5-n); }
+function today(){ const d = new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function dayName(s){ return ['Su','Mo','Tu','We','Th','Fr','Sa'][new Date(s+'T12:00:00').getDay()]; }
+function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function mood(min){
+  if(min >= 420) return ['Well rested!','😊'];
+  if(min >= 360) return ['Pretty good','🙂'];
+  if(min >= 300) return ['A bit short','😪'];
+  return ['Needs more sleep','😴'];
+}
+function bars(entries){
+  const list = [...entries].reverse();
+  const max = Math.max(600, ...list.map(e => e.minutes));
+  return '<div class="bars">' + list.map(e => {
+    const cls = e.minutes >= 420 ? 'good' : e.minutes >= 360 ? 'mid' : 'low';
+    return `<div class="bar ${cls}" style="height:${Math.round(e.minutes/max*100)}%"><span>${dayName(e.date)}</span></div>`;
+  }).join('') + '</div>';
+}
+
+function logout(){ LS.del('token'); state.me = null; render(); }
+function go(t){ state.tab = t; render(); if(t==='home' || t==='add') refresh(); }
+
+async function refresh(){
+  try{
+    state.friends = await api('/friends');
+    state.mine = (await api('/me')).sleep;
+    render(true);
+  }catch(e){ const el = $('#status'); if(el) el.textContent = 'Can\'t reach server: ' + e.message; }
+}
+
+function renderLogin(){
+  $('#nav').classList.add('hide');
+  $('#app').innerHTML = `
+    <div class="center"><div class="moon">🌙</div><h1>SleepBuddies</h1>
+    <div class="sub">See how your friends slept 💤</div></div>
+    <div class="card">
+      <label>Username</label><input id="u" autocapitalize="none" autocomplete="username" value="${esc(LS.get('lastuser',''))}">
+      <label>Password</label><input id="p" type="password" autocomplete="current-password">
+      <label>Server address</label><input id="s" autocapitalize="none" value="${esc(server())}" placeholder="https://your-server.example.com">
+      <button onclick="doLogin()">Log in</button>
+      <div class="err" id="err"></div>
+    </div>
+    <div class="tip">The server address is where your SleepBuddies server runs (see README). Both of you must use the same address.</div>`;
+}
+
+async function doLogin(){
+  const u = $('#u').value.trim(), p = $('#p').value, s = $('#s').value.trim();
+  if(!u || !p || !s){ $('#err').textContent = 'Fill in all three fields'; return; }
+  LS.set('server', s); LS.set('lastuser', u);
+  $('#err').textContent = 'Connecting…';
+  try{
+    const r = await api('/login', { method:'POST', body: JSON.stringify({ username:u, password:p }) });
+    LS.set('token', r.token); LS.set('profile', JSON.stringify(r));
+    state.me = r; state.tab = 'home'; render(); refresh();
+  }catch(e){ $('#err').textContent = e.message === 'Failed to fetch' ? 'Can\'t reach the server. Check the address and your internet.' : e.message; }
+}
+
+function renderHome(){
+  const cards = state.friends.map(f => {
+    const last = f.sleep[0];
+    if(!last) return `<div class="card friend"><div class="avatar">${f.emoji}</div><div><b>${esc(f.display)}</b><div class="muted">No sleep shared yet</div></div></div>`;
+    const [m, face] = mood(last.minutes);
+    const avg = Math.round(f.sleep.reduce((a,e)=>a+e.minutes,0)/f.sleep.length);
+    return `<div class="card">
+      <div class="friend"><div class="avatar">${f.emoji}<span class="z">${face}</span></div>
+      <div style="flex:1"><b>${esc(f.display)}</b> <span class="muted">· ${last.date === today() ? 'today' : last.date}</span>
+        <div class="big">${fmt(last.minutes)}</div>
+        <div class="muted">${last.bedtime} → ${last.wake} · ${m}</div>
+        <div class="stars" style="color:var(--accent)">${stars(last.quality)}</div></div></div>
+      ${last.note ? `<div class="tip">💬 ${esc(last.note)}</div>` : ''}
+      ${bars(f.sleep)}
+      <div class="muted">7-day average: ${fmt(avg)}</div></div>`;
+  }).join('');
+  return `<h1>Friends' sleep</h1><div class="sub" id="status">Pull the latest with the button below</div>
+    ${cards || '<div class="card center">No friends yet.</div>'}
+    <button class="ghost" onclick="refresh()">↻ Refresh</button>`;
+}
+
+function renderAdd(){
+  const mine = state.mine[0];
+  const q = [1,2,3,4,5].map(i => `<span class="${i<=state.quality?'on':''}" onclick="state.quality=${i};setQ()">★</span>`).join('');
+  return `<h1>My sleep</h1><div class="sub">Copy the numbers from Samsung Health → Sleep (see the 📲 tab)</div>
+    <div class="card">
+      <label>Night of (the date you woke up)</label><input type="date" id="d" value="${today()}">
+      <div class="row"><div><label>Bedtime</label><input type="time" id="b" value="23:00"></div>
+      <div><label>Wake up</label><input type="time" id="w" value="07:00"></div></div>
+      <label>How did you sleep?</label><div class="starpick" id="q">${q}</div>
+      <label>Note (optional)</label><input id="n" maxlength="120" placeholder="e.g. woke up twice 🙈">
+      <button onclick="saveSleep()">Share my sleep 💤</button>
+      <div class="err" id="err"></div>
+    </div>
+    ${mine ? `<h2>Your last nights</h2><div class="card"><div class="big">${fmt(mine.minutes)}</div><div class="muted">${mine.date} · ${mine.bedtime} → ${mine.wake}</div>${bars(state.mine.slice(0,7))}</div>` : ''}`;
+}
+function setQ(){ document.querySelectorAll('#q span').forEach((s,i)=>s.classList.toggle('on', i < state.quality)); }
+
+async function saveSleep(){
+  try{
+    await api('/sleep', { method:'POST', body: JSON.stringify({ date:$('#d').value, bedtime:$('#b').value, wake:$('#w').value, quality:state.quality, note:$('#n').value }) });
+    $('#err').style.color = 'var(--green)'; $('#err').textContent = 'Shared! Your friends can see it now 🎉';
+    state.mine = (await api('/me')).sleep; setTimeout(()=>go('home'), 900);
+  }catch(e){ $('#err').style.color=''; $('#err').textContent = e.message; }
+}
+
+function renderHelp(){
+  return `<h1>Share from Samsung Health</h1><div class="sub">Takes about 20 seconds each morning</div>
+    <div class="card"><ol>
+      <li>Open the <b>Samsung Health</b> app on your phone.</li>
+      <li>Scroll to the <b>Sleep</b> card (or tap <b>Menu → Sleep</b>) and open it.</li>
+      <li>Look at last night's record. Write down the <b>bedtime</b> and <b>wake-up time</b> it shows (and your sleep score if you like).</li>
+      <li>Come back here and open the <b>🌙 My sleep</b> tab.</li>
+      <li>Type the same <b>bedtime</b> and <b>wake-up time</b>, pick the stars for how you felt, then tap <b>Share my sleep</b>.</li>
+      <li>Your friends now see it on their <b>🏠 Friends</b> tab.</li>
+    </ol>
+    <div class="tip">Tip: use the date you woke up. Entering the same date again replaces the old entry, so you can fix mistakes.</div>
+    <div class="tip">Samsung doesn't let other apps read Samsung Health sleep data directly, so this app takes the times you copy over. Menu names can differ slightly between Samsung Health versions.</div></div>`;
+}
+
+function renderMe(){
+  const p = state.me || {};
+  return `<h1>Settings</h1><div class="card"><div class="friend"><div class="avatar">${p.emoji||'🙂'}</div><div><b>${esc(p.display||'')}</b><div class="muted">@${esc(p.username||'')}</div></div></div>
+    <label>Server address</label><input id="s" value="${esc(server())}">
+    <button class="ghost" onclick="LS.set('server',$('#s').value.trim());refresh();$('#err').textContent='Saved'">Save address</button>
+    <button onclick="logout()">Log out</button><div class="err" id="err"></div></div>`;
+}
+
+function render(soft){
+  if(!token()){ renderLogin(); return; }
+  if(!state.me){ try{ state.me = JSON.parse(LS.get('profile','{}')); }catch(e){ state.me = {}; } }
+  $('#nav').classList.remove('hide');
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.dataset.t === state.tab));
+  const view = { home: renderHome, add: renderAdd, help: renderHelp, me: renderMe }[state.tab]();
+  if(soft && document.activeElement && ['INPUT','TEXTAREA'].includes(document.activeElement.tagName)) return;
+  $('#app').innerHTML = view;
+}
+
+render();
+if(token()) refresh();
+</script>
+</body>
+</html>
